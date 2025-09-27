@@ -1,0 +1,74 @@
+name: Build EPG
+
+on:
+  schedule:
+    - cron: "0 2 * * *"   # runs every day at 2 AM UTC
+  workflow_dispatch:       # allow manual run
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v3
+
+      - name: Set up Python
+        uses: actions/setup-python@v4
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: pip install requests
+
+      - name: Merge EPG feeds
+        run: |
+          python <<'EOF'
+          import requests, gzip, shutil, os, xml.etree.ElementTree as ET
+
+          urls = [
+            "http://epg.streamstv.me/epg/guide-us.xml.gz",
+            "http://epg.streamstv.me/epg/guide-uk.xml.gz",
+            "http://epg.streamstv.me/epg/guide-au.xml.gz",
+            "http://epg.streamstv.me/epg/guide-nz.xml.gz",
+            "http://epg.streamstv.me/epg/guide-ca.xml.gz"
+          ]
+
+          def fetch(url, fname):
+              r = requests.get(url, timeout=60)
+              r.raise_for_status()
+              open(fname, "wb").write(r.content)
+
+          def gunzip(src, dst):
+              with gzip.open(src, "rb") as f_in, open(dst, "wb") as f_out:
+                  shutil.copyfileobj(f_in, f_out)
+
+          seen = set()
+          root = ET.Element("tv")
+
+          for i, u in enumerate(urls):
+              gz = f"in{i}.gz"; xml = f"in{i}.xml"
+              fetch(u, gz)
+              gunzip(gz, xml)
+              tree = ET.parse(xml)
+              r = tree.getroot()
+              for ch in r.findall("channel"):
+                  cid = ch.get("id")
+                  if cid and cid not in seen:
+                      seen.add(cid)
+                      root.append(ch)
+              for pr in r.findall("programme"):
+                  root.append(pr)
+
+          ET.ElementTree(root).write("epg.xml", encoding="utf-8", xml_declaration=True)
+
+          with open("epg.xml", "rb") as f_in, gzip.open("epg.xml.gz", "wb") as f_out:
+              shutil.copyfileobj(f_in, f_out)
+          EOF
+
+      - name: Commit & push result
+        run: |
+          git config --global user.name "github-actions"
+          git config --global user.email "actions@github.com"
+          git add epg.xml.gz
+          git commit -m "Update EPG" || echo "No changes"
+          git push || echo "Push failed"
